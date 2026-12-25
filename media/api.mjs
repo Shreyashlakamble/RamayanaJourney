@@ -1,3 +1,4 @@
+import { resolve } from 'node:path'
 import express from 'express'
 import mysql from 'mysql2/promise'
 import { readFile } from 'node:fs/promises'
@@ -24,6 +25,13 @@ export function gallery(db, origin) {
       items, next:rows.length > 24 ? rows[23].id : null
     })
   })
+  if (process.env.CLIENT_DIST) {
+    const root = resolve(process.env.CLIENT_DIST)
+    app.use(express.static(root))
+    app.get(['/', '/journey', '/locations/:slug'], (req,res) => {
+      res.sendFile('index.html',{root})
+    })
+  }
   app.use((error,req,res,next) => {
     console.error(error.code || 'Gallery error')
     res.sendStatus(500)
