@@ -1,0 +1,19 @@
+{
+  "name": "journey-media",
+  "version": "1.0.0",
+  "description": "",
+  "scripts": {
+    "test": "node --test test.mjs",
+    "start": "node api.mjs"
+  },
+  "keywords": [],
+  "author": "",
+  "type": "commonjs",
+  "dependencies": {
+    "@aws-sdk/client-s3": "^3.1197.0",
+    "express": "^5.3.0",
+    "mysql2": "^3.27.0",
+    "sharp": "^0.35.6"
+  },
+  "private": true
+}
