@@ -7,34 +7,61 @@ export function gallery(db, origin) {
   const app = express()
   const cdn = new URL(origin)
   if (cdn.protocol !== 'https:') throw Error('HTTPS media domain required')
+  // Only public gallery data. Share concurrent reads within this Node process.
+  const pages = new Map()
+  function readPage(slug, cursor) {
+    const key = slug + ':' + cursor
+    const cached = pages.get(key)
+    if (cached && cached.expires > Date.now()) return cached
+    pages.delete(key)
+    if (pages.size >= 256) pages.delete(pages.keys().next().value)
+    const entry = {
+      expires: Date.now() + 60000,
+      result: db.execute(
+        'SELECT id, object_key, title, video FROM journey_media WHERE slug=? AND id>? ORDER BY id LIMIT 25',
+        [slug,cursor])
+    }
+    pages.set(key,entry)
+    entry.result.catch(() => {
+      if (pages.get(key) === entry) pages.delete(key)
+    })
+    return entry
+  }
   app.get('/api/media/:slug', async (req,res) => {
     const {slug} = req.params
     const after = req.query.after ?? '0'
     if (!/^[a-z0-9-]{1,120}$/.test(slug) || typeof after !== 'string' || !/^\d{1,10}$/.test(after))
       return res.sendStatus(400)
-    const [rows] = await db.execute(
-      'SELECT id, object_key, title, video FROM journey_media WHERE slug=? AND id>? ORDER BY id LIMIT 25',
-      [slug,Number(after)])
+    const page = readPage(slug,Number(after))
+    const [rows] = await page.result
+    const ttl = Math.max(0,Math.floor((page.expires - Date.now()) / 1000))
     const items = rows.slice(0,24).map(row => ({
       id:String(row.id), title:row.title, alt:row.title || slug,
       src:cdn.origin+'/'+row.object_key+'/full.webp',
       mediaRoot:cdn.origin+'/'+row.object_key,
       video:Boolean(row.video)
     }))
-    res.set('Cache-Control','public, max-age=60').json({
+    res.set('Cache-Control','public, max-age=' + ttl).json({
       items, next:rows.length > 24 ? rows[23].id : null
     })
   })
   if (process.env.CLIENT_DIST) {
     const root = resolve(process.env.CLIENT_DIST)
-    app.use(express.static(root))
+    app.use(express.static(root, {
+      setHeaders(res, path) {
+        // Long caching is safe only for Vite's versioned JS and CSS bundles.
+        if (/[-][a-zA-Z0-9_-]{8,}\.(js|css)$/.test(path) && path.startsWith(resolve(root,'assets') + '/'))
+          res.set('Cache-Control','public, max-age=31536000, immutable')
+        else res.set('Cache-Control','no-cache')
+      }
+    }))
     app.get(['/', '/journey', '/locations/:slug'], (req,res) => {
-      res.sendFile('index.html',{root})
+      res.set('Cache-Control','no-cache').sendFile('index.html',{root,cacheControl:false})
     })
   }
   app.use((error,req,res,next) => {
     console.error(error.code || 'Gallery error')
-    res.sendStatus(500)
+    res.set('Cache-Control','no-store').sendStatus(500)
   })
   return app
 }
