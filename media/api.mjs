@@ -1,5 +1,8 @@
 import { resolve } from 'node:path'
 import express from 'express'
+import helmet from 'helmet'
+import compression from 'compression'
+import { timingSafeEqual } from 'node:crypto'
 import mysql from 'mysql2/promise'
 import { readFile } from 'node:fs/promises'
 
@@ -7,12 +10,44 @@ export function gallery(db, origin) {
   const app = express()
   const cdn = new URL(origin)
   if (cdn.protocol !== 'https:') throw Error('HTTPS media domain required')
+  const staging = process.env.STAGING === 'true'
+  const password = process.env.STAGING_PASSWORD
+  if (staging && (!password || password.length < 20)) throw Error('Set a strong STAGING_PASSWORD of at least 20 characters')
+  const expected = staging ? Buffer.from('Basic ' + Buffer.from('preview:' + password).toString('base64')) : null
+  app.disable('x-powered-by')
+  app.use(helmet({
+    contentSecurityPolicy: { directives: {
+      defaultSrc: ["'self'"], scriptSrc: ["'self'"], frameAncestors: ["'none'"],
+      imgSrc: ["'self'", 'data:', cdn.origin, 'https://*.tile.openstreetmap.org'],
+      mediaSrc: ["'self'", cdn.origin], connectSrc: ["'self'"],
+      styleSrc: ["'self'", "'unsafe-inline'"], objectSrc: ["'none'"],
+      upgradeInsecureRequests: process.env.NODE_ENV === 'production' ? [] : null
+    }},
+    referrerPolicy: {policy:'strict-origin-when-cross-origin'},
+    strictTransportSecurity: {maxAge:86400,includeSubDomains:false}
+  }))
+  app.use((req,res,next) => {
+    res.set('Cache-Control','no-store')
+    res.set('Permissions-Policy','camera=(), microphone=(), geolocation=()')
+    if (expected) {
+      res.set('X-Robots-Tag','noindex, nofollow')
+      const supplied = Buffer.from(req.get('authorization') || '')
+      if (supplied.length !== expected.length || !timingSafeEqual(supplied,expected))
+        return res.set('WWW-Authenticate','Basic realm="Preview"').sendStatus(401)
+    }
+    if (!['HEAD','GET'].includes(req.method)) return res.set('Allow','GET, HEAD').sendStatus(405)
+    if (req.originalUrl.length > 2048) return res.sendStatus(414)
+    next()
+  })
+  app.use(compression())
   // Only public gallery data. Share concurrent reads within this Node process.
   const pages = new Map()
+  let pending = 0
   function readPage(slug, cursor) {
     const key = slug + ':' + cursor
     const cached = pages.get(key)
     if (cached && cached.expires > Date.now()) return cached
+    if (pending >= 12) return null
     pages.delete(key)
     if (pages.size >= 256) pages.delete(pages.keys().next().value)
     const entry = {
@@ -21,8 +56,10 @@ export function gallery(db, origin) {
         'SELECT id, object_key, title, video FROM journey_media WHERE slug=? AND id>? ORDER BY id LIMIT 25',
         [slug,cursor])
     }
+    pending++
     pages.set(key,entry)
-    entry.result.catch(() => {
+    entry.result.then(() => { pending-- }, () => {
+      pending--
       if (pages.get(key) === entry) pages.delete(key)
     })
     return entry
@@ -32,7 +69,9 @@ export function gallery(db, origin) {
     const after = req.query.after ?? '0'
     if (!/^[a-z0-9-]{1,120}$/.test(slug) || typeof after !== 'string' || !/^\d{1,10}$/.test(after))
       return res.sendStatus(400)
+    if (Number(after) > 4294967295 || Object.keys(req.query).some(k => k !== 'after')) return res.sendStatus(400)
     const page = readPage(slug,Number(after))
+    if (!page) return res.set('Retry-After','2').sendStatus(503)
     const [rows] = await page.result
     const ttl = Math.max(0,Math.floor((page.expires - Date.now()) / 1000))
     const items = rows.slice(0,24).map(row => ({
@@ -41,25 +80,37 @@ export function gallery(db, origin) {
       mediaRoot:cdn.origin+'/'+row.object_key,
       video:Boolean(row.video)
     }))
-    res.set('Cache-Control','public, max-age=' + ttl).json({
+    res.set('Cache-Control',staging ? 'private, no-store' : 'public, max-age=' + ttl).json({
       items, next:rows.length > 24 ? rows[23].id : null
     })
   })
   if (process.env.CLIENT_DIST) {
     const root = resolve(process.env.CLIENT_DIST)
+    if (!['public','dist'].includes(root.split(/[/\\]/).pop())) throw Error('Use a dedicated public or dist directory')
+    app.use((req,res,next) => {
+      // Only built client assets and known application routes are web accessible.
+      if (/^\/(?:assets|images)\/(?:[a-z0-9_-]+\/)*[a-z0-9_.-]+\.(?:js|css|png|jpe?g|webp|avif|gif|svg|ico|woff2?)$/i.test(req.path) ||
+          /^\/(?:index\.html|favicon\.svg|journey|locations\/[a-z0-9-]+)?$/.test(req.path)) return next()
+      res.sendStatus(404)
+    })
     app.use(express.static(root, {
+      dotfiles:'ignore', redirect:false,
       setHeaders(res, path) {
         // Long caching is safe only for Vite's versioned JS and CSS bundles.
+        if (staging) return res.set('Cache-Control','private, no-store')
         if (/[-][a-zA-Z0-9_-]{8,}\.(js|css)$/.test(path) && path.startsWith(resolve(root,'assets') + '/'))
           res.set('Cache-Control','public, max-age=31536000, immutable')
         else res.set('Cache-Control','no-cache')
       }
     }))
     app.get(['/', '/journey', '/locations/:slug'], (req,res) => {
-      res.set('Cache-Control','no-cache').sendFile('index.html',{root,cacheControl:false})
+      res.set('Cache-Control',staging ? 'private, no-store' : 'no-cache').sendFile('index.html',{root,cacheControl:false})
     })
   }
+  app.use((req,res) => res.sendStatus(404))
   app.use((error,req,res,next) => {
+    if (res.headersSent) return next(error)
+    if (error.status === 400 || error.status === 404) return res.sendStatus(error.status)
     console.error(error.code || 'Gallery error')
     res.set('Cache-Control','no-store').sendStatus(500)
   })
@@ -94,7 +145,7 @@ async function sync(db) {
 if (import.meta.main) {
   try { process.loadEnvFile('.env') } catch (e) { if (e.code !== 'ENOENT') throw e }
   if (!process.env.DATABASE_URL) throw Error('DATABASE_URL required')
-  const pool = mysql.createPool(process.env.DATABASE_URL)
+  const pool = mysql.createPool({uri:process.env.DATABASE_URL,connectionLimit:6,queueLimit:12,connectTimeout:5000})
   if (process.argv[2] === 'sync') {
     try { await sync(pool) } finally { await pool.end() }
   } else {
