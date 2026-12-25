@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import Gallery from './Gallery'
 import type { GalleryImage } from './types'
 
@@ -9,6 +9,16 @@ interface Page {
 
 export default function LocationGallery({ slug, images }: { slug: string, images: GalleryImage[] }) {
   const endpoint = import.meta.env.VITE_MEDIA_API || ''
+  const section = useRef<HTMLDivElement>(null)
+  const [visible, setVisible] = useState(() => typeof IntersectionObserver === 'undefined')
+  useEffect(() => {
+    if (!endpoint || visible || !section.current) return
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) setVisible(true)
+    }, { rootMargin: '600px' })
+    observer.observe(section.current)
+    return () => observer.disconnect()
+  }, [endpoint, visible])
   const [page, setPage] = useState<Page>({ items: [], next: null })
   const [cursor, setCursor] = useState(0)
   const [failed, setFailed] = useState(false)
@@ -16,7 +26,7 @@ export default function LocationGallery({ slug, images }: { slug: string, images
   const [busy, setBusy] = useState(Boolean(endpoint))
 
   useEffect(() => {
-    if (!endpoint) return
+    if (!endpoint || !visible) return
     const controller = new AbortController()
     const signal = controller.signal
     const timer = window.setTimeout(() => controller.abort('timeout'), 15000)
@@ -40,12 +50,12 @@ export default function LocationGallery({ slug, images }: { slug: string, images
     }
     void load()
     return () => { clearTimeout(timer); controller.abort() }
-  }, [attempt, cursor, endpoint, slug])
+  }, [attempt, cursor, endpoint, slug, visible])
 
   return (
-    <>
+    <div ref={section} aria-busy={busy && visible}>
       <Gallery key={page.items.length ? 'remote' : 'local'} images={page.items.length ? page.items : images} />
-      {busy && <p role="status">Loading media…</p>}
+      {busy && visible && <p className="sr-only" role="status">Loading media…</p>}
       {!busy && (failed || page.next !== null) && (
         <button type="button" className="mt-6 rounded-full border px-5 py-2" onClick={() => {
           setBusy(true)
@@ -56,6 +66,7 @@ export default function LocationGallery({ slug, images }: { slug: string, images
           {failed ? 'Retry loading media' : 'Load more'}
         </button>
       )}
-    </>
+    </div>
   )
 }
+
