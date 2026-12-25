@@ -1,8 +1,10 @@
 import { BrowserRouter, Route, Routes } from 'react-router-dom'
 import MainLayout from '../layouts/MainLayout'
 import HomePage from '../pages/HomePage'
-import JourneyPage from '../pages/JourneyPage'
-import LocationPage from '../pages/LocationPage'
+import { lazy, Suspense } from 'react'
+
+const JourneyPage = lazy(() => import('../pages/JourneyPage'))
+const LocationPage = lazy(() => import('../pages/LocationPage'))
 
 function AppRouter() {
   return (
@@ -13,12 +15,12 @@ function AppRouter() {
 
           <Route
             path="/journey"
-            element={<JourneyPage />}
+            element={<Suspense fallback={<div className="min-h-screen" aria-busy="true" />}><JourneyPage /></Suspense>}
           />
 
           <Route
             path="/locations/:slug"
-            element={<LocationPage />}
+            element={<Suspense fallback={<div className="min-h-screen" aria-busy="true" />}><LocationPage /></Suspense>}
           />
         </Route>
       </Routes>
