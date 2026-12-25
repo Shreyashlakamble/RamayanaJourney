@@ -55,8 +55,10 @@ test('versioned bundles are immutable and HTML revalidates', async t => {
   const {mkdtemp,mkdir,writeFile,rm} = await import('node:fs/promises')
   const {tmpdir} = await import('node:os')
   const {join} = await import('node:path')
-  const root = await mkdtemp(join(tmpdir(),'gallery-'))
-  t.after(() => rm(root,{recursive:true,force:true}))
+  const parent = await mkdtemp(join(tmpdir(),'gallery-'))
+  t.after(() => rm(parent,{recursive:true,force:true}))
+  const root = join(parent,'public')
+  await mkdir(root)
   await mkdir(join(root,'assets'))
   await writeFile(join(root,'assets','index-A1bcdefg.js'),'// test')
   await writeFile(join(root,'index.html'),'<main></main>')
@@ -68,7 +70,34 @@ test('versioned bundles are immutable and HTML revalidates', async t => {
   t.after(() => server.close())
   await new Promise(resolve => server.once('listening',resolve))
   const header = async path => (await fetch('http://127.0.0.1:'+server.address().port+path)).headers.get('cache-control')
+  for (const name of ['.env','api.mjs','published.ndjson','package.json','assets/test.js.map']) {
+    await writeFile(join(root,name),'private fixture')
+    assert.equal((await fetch('http://127.0.0.1:'+server.address().port+'/'+name)).status,404)
+  }
   assert.match(await header('/assets/index-A1bcdefg.js'),/immutable/)
   assert.equal(await header('/'),'no-cache')
   assert.equal(await header('/locations/ayodhya'),'no-cache')
+})
+
+test('staging blocks anonymous access and disables indexing and shared caches', async t => {
+  const prior = {...process.env}
+  process.env.STAGING='true'
+  delete process.env.STAGING_PASSWORD
+  assert.throws(() => gallery({},'https://media.example.org'),/STAGING_PASSWORD/)
+  const password = crypto.randomUUID()
+  process.env.STAGING_PASSWORD=password
+  const server = gallery({execute:async()=>[[]]},'https://media.example.org').listen(0,'127.0.0.1')
+  process.env=prior
+  t.after(()=>server.close())
+  await new Promise(resolve=>server.once('listening',resolve))
+  const url='http://127.0.0.1:'+server.address().port+'/api/media/ayodhya'
+  assert.equal((await fetch(url)).status,401)
+  const headers={authorization:'Basic '+Buffer.from('preview:'+password).toString('base64')}
+  const res=await fetch(url,{headers})
+  assert.equal(res.status,200)
+  assert.match(res.headers.get('cache-control'),/no-store/)
+  assert.match(res.headers.get('x-robots-tag'),/noindex/)
+  assert.match(res.headers.get('content-security-policy'),/frame-ancestors 'none'/)
+  assert.equal(res.headers.has('x-powered-by'),false)
+  assert.equal((await fetch(url,{headers,method:'POST'})).status,405)
 })
