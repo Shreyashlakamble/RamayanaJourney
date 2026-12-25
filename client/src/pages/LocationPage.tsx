@@ -1,4 +1,4 @@
-import Gallery from '../features/gallery/Gallery'
+import LocationGallery from '../features/gallery/LocationGallery'
 import { Link, useParams } from 'react-router-dom'
 import { ArrowLeft, ArrowRight, MapPin } from 'lucide-react'
 
@@ -330,7 +330,7 @@ function LocationPage() {
   <div className="mx-auto max-w-7xl">
     <div className="max-w-3xl">
       <p className="text-sm font-medium uppercase tracking-[0.3em] text-[var(--primary)]">
-        Photography archive
+        Photo and video archive
       </p>
 
       <h2 className="mt-4 text-4xl font-semibold tracking-tight md:text-5xl">
@@ -338,14 +338,14 @@ function LocationPage() {
       </h2>
 
       <p className="mt-5 text-lg leading-8 text-[var(--text-muted)]">
-        Explore photographs documenting the landscape,
+        Explore photographs and videos documenting the landscape,
         architecture, traditions, and visual character of
         {` ${location.name}`}.
       </p>
     </div>
 
     <div className="mt-10">
-      <Gallery
+      <LocationGallery key={location.slug} slug={location.slug}
         images={(location.gallery ?? []).map(
           (image, index) => ({
             id: `${location.id}-image-${index + 1}`,
