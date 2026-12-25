@@ -178,8 +178,10 @@ function Gallery({ images }: GalleryProps) {
             "
             aria-label={`Open ${image.alt}`}
           >
-            <OptimizedImage
-              src={image.src}
+            <picture>
+              {image.mediaRoot && <source type="image/avif" srcSet={image.mediaRoot + '/thumb.avif'} />}
+              <OptimizedImage
+              src={image.mediaRoot ? image.mediaRoot + '/thumb.webp' : image.src}
               alt={image.alt}
               className="
                 h-full
@@ -190,6 +192,8 @@ function Gallery({ images }: GalleryProps) {
                 group-hover:scale-105
               "
             />
+            </picture>
+            {image.video && <span className="absolute left-3 top-3 rounded bg-black/75 px-3 py-1 text-white">▶ Video</span>}
 
             <div
               className="
@@ -253,7 +257,7 @@ function Gallery({ images }: GalleryProps) {
             <button
               type="button"
               onClick={closeImage}
-              aria-label="Close image viewer"
+              aria-label="Close media viewer"
               className="
                 absolute right-4 top-4 z-30
                 flex h-11 w-11
@@ -281,7 +285,7 @@ function Gallery({ images }: GalleryProps) {
             <button
               type="button"
               onClick={showPrevious}
-              aria-label="Previous image"
+              aria-label="Previous item"
               className="
                 absolute left-3 top-1/2 z-30
                 flex h-10 w-10
@@ -331,7 +335,14 @@ function Gallery({ images }: GalleryProps) {
                   sm:h-[76vh]
                 "
               >
-                <OptimizedImage
+                {selectedImage.video ? (
+                  <video key={selectedImage.id} controls playsInline preload="metadata"
+                    aria-label={selectedImage.alt} className="max-h-full max-w-full"
+                    poster={selectedImage.src} src={selectedImage.mediaRoot + '/play.mp4'} />
+                ) : (
+                  <picture className="flex max-h-full max-w-full">
+                    {selectedImage.mediaRoot && <source type="image/avif" srcSet={selectedImage.mediaRoot + '/full.avif'} />}
+                    <OptimizedImage
                   src={selectedImage.src}
                   alt={selectedImage.alt}
                   loading="eager"
@@ -346,6 +357,8 @@ function Gallery({ images }: GalleryProps) {
                     shadow-2xl
                   "
                 />
+                  </picture>
+                )}
               </div>
 
               {(selectedImage.title ||
@@ -374,7 +387,7 @@ function Gallery({ images }: GalleryProps) {
             <button
               type="button"
               onClick={showNext}
-              aria-label="Next image"
+              aria-label="Next item"
               className="
                 absolute right-3 top-1/2 z-30
                 flex h-10 w-10
