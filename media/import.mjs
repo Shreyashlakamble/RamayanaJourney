@@ -27,8 +27,15 @@ const previous = await readFile(journal,'utf8').catch(error => {
   return ''
 })
 const destination = R2_ACCOUNT_ID + '/' + R2_BUCKET
-const seen = new Set(upload ? previous.split('\n').filter(Boolean).map(line => JSON.parse(line))
-  .filter(row => row.destination === destination && row.slug === slug).map(row => row.key) : [])
+const records = previous.split('\n').filter(Boolean).map(line => JSON.parse(line))
+  .filter(row => row.destination === destination)
+const seen = new Set(upload ? records.filter(row => row.slug === slug).map(row => row.key) : [])
+const budget = Number(process.env.MEDIA_BUDGET_BYTES)
+if (upload && (!Number.isSafeInteger(budget) || budget <= 0 || budget > 10000000000))
+  throw Error('Set MEDIA_BUDGET_BYTES to a positive remaining project allowance up to 10 GB')
+let bytes = 0
+let used = records.reduce((sum,row) => sum + row.bytes,0)
+if (upload && !Number.isSafeInteger(used)) throw Error('Missing published size information')
 const files = (await readdir(folder, {withFileTypes:true}))
   .filter(f => f.isFile() && /\.(jpe?g|png|webp|avif|mov|m4v|mp4|webm)$/i.test(f.name))
   .map(f => f.name).sort()
@@ -61,6 +68,15 @@ for (const [i,name] of files.entries()) {
         outputs.push(filename)
       }
     }
+    const sizes = await Promise.all(outputs.map(async name => (await stat(join(dir,name))).size))
+    const total = sizes.reduce((a,b) => a+b,0)
+    bytes += total
+    if (upload && used + total > budget) {
+      console.error('Project budget reached. Stopped before uploading',name)
+      process.exitCode = 1
+      break
+    }
+    used += total
     for (const output of outputs) {
       const path = join(dir,output)
       const {size} = await stat(path)
@@ -72,7 +88,7 @@ for (const [i,name] of files.entries()) {
         CacheControl:'public,max-age=31536000,immutable'
       }))
     }
-    if (upload) await appendFile(journal,JSON.stringify({destination,slug,key,video,
+    if (upload) await appendFile(journal,JSON.stringify({destination,slug,key,video,bytes:total,
       title:basename(name,extname(name)).replace(/[-_]+/g,' ').slice(0,200)})+'\n')
     seen.add(key)
   } catch (error) {
@@ -82,3 +98,4 @@ for (const [i,name] of files.entries()) {
     await rm(dir,{recursive:true,force:true})
   }
 }
+console.log('Optimized batch bytes including attempted files:',bytes,'GB:',(bytes/1e9).toFixed(6))
